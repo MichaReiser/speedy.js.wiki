@@ -42,8 +42,6 @@ The language supports arrays containing elements of a single type (base or objec
 Is not and never will be supported.
 
 ## Expressions
-
-## Statements
 ### `this` Keyword
 The `this` keyword is supported inside class methods.
 
