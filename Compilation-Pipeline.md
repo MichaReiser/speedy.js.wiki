@@ -1148,3 +1148,205 @@ Applies WebAssembly specific optimization. Currently, only the `post-emscripten`
 Wasm-as converts the WebAssembly module from the textual format to the binary format. Output omitted as it is binary. The compiler writes the WebAssembly module to the output directory directly next to the transpiled JavaScript file.
 
 ## Transpilation Step
+The transpilation of the JavaScript functions is performed by the TypeScript compiler. Speedy.js extends the transformation pass by removing all non-entry Speedy.js functions from the emitted JavaScript file and by rewriting the entry functions to call the WebAssembly module instead. It also includes the glue-code needed for loading and instantiating the WebAssembly module and provides the expected imports to the WebAssembly module. Furthermore, the transpiler ensures that the return value is cast to the expected return type. 
+
+The transpiled output is:
+
+```js
+/**
+ * This file includes a single statement, the function declaration of the getWasmModuleFactory. This function is used in the
+ * speedyjs-transformer to generate the code to load the wasm module.
+ * Part of this source code has been taken from https://github.com/kripken/emscripten/blob/incoming/src/runtime.js
+ */
+var Allocation;
+(function (Allocation) {
+    /**
+     * Tries to use _malloc()
+     */
+    Allocation[Allocation["NORMAL"] = 0] = "NORMAL";
+    /**
+     * Lives for the duration of the current function call
+     */
+    Allocation[Allocation["STACK"] = 1] = "STACK";
+    /**
+     * Cannot be freed
+     */
+    Allocation[Allocation["STATIC"] = 2] = "STATIC";
+    /**
+     * Cannot be freed except through sbrk
+     */
+    Allocation[Allocation["DYNAMIC"] = 3] = "DYNAMIC";
+    /**
+     * Do not allocate
+     */
+    Allocation[Allocation["NONE"] = 4] = "NONE";
+})(Allocation || (Allocation = {}));
+function __moduleLoader(wasmUri, options) {
+    var TOTAL_STACK = options.totalStack;
+    var INITIAL_MEMORY = options.initialMemory;
+    var totalMemory = INITIAL_MEMORY;
+    var GLOBAL_BASE = options.globalBase;
+    var STATIC_BUMP = options.staticBump;
+    var WASM_PAGE_SIZE = 64 * 1024;
+    var memory = new WebAssembly.Memory({ initial: INITIAL_MEMORY / WASM_PAGE_SIZE });
+    var HEAP32 = new Int32Array(memory.buffer);
+    var STATIC_TOP = GLOBAL_BASE + STATIC_BUMP;
+    var STACK_BASE = alignMemory(STATIC_TOP);
+    var STACK_TOP = STACK_BASE + TOTAL_STACK;
+    var STACK_MAX = STACK_BASE + TOTAL_STACK;
+    HEAP32[GLOBAL_BASE >> 2] = STACK_TOP;
+    // where does the dynamic heap memory start
+    var DYNAMIC_BASE = alignMemory(STACK_MAX);
+    var DYNAMIC_TOP_PTR = STATIC_TOP;
+    HEAP32[DYNAMIC_TOP_PTR >> 2] = DYNAMIC_BASE;
+    function sbrk(increment) {
+        increment = increment | 0;
+        var oldDynamicTop = 0;
+        var newDynamicTop = 0;
+        increment = ((increment + 15) & -16) | 0;
+        oldDynamicTop = HEAP32[DYNAMIC_TOP_PTR >> 2] | 0;
+        newDynamicTop = oldDynamicTop + increment | 0;
+        if (((increment | 0) > 0 && (newDynamicTop | 0) < (oldDynamicTop | 0)) // Detect and fail if we would wrap around signed 32-bit int.
+            || (newDynamicTop | 0) < 0) {
+            console.error("Signed 32 wrap around detected");
+            return -1;
+        }
+        HEAP32[DYNAMIC_TOP_PTR >> 2] = newDynamicTop;
+        if ((newDynamicTop | 0) > (totalMemory | 0)) {
+            var pagesToAdd = 0;
+            while ((newDynamicTop | 0) > (totalMemory | 0)) {
+                pagesToAdd = (totalMemory / WASM_PAGE_SIZE * 0.5) | 0;
+                totalMemory += pagesToAdd * WASM_PAGE_SIZE;
+            }
+            memory.grow(pagesToAdd);
+            HEAP32 = new Int32Array(memory.buffer);
+        }
+        return oldDynamicTop | 0;
+    }
+    function alignMemory(size, quantum) {
+        return Math.ceil((size) / (quantum ? quantum : 16)) * (quantum ? quantum : 16);
+    }
+    function loadInstance() {
+        var instance;
+        var wasmLoaded;
+        // browser
+        if (typeof window !== "undefined") {
+            if (typeof fetch !== "function") {
+                throw new Error("Your browser does not support the fetch API. Include a fetch polyfill to load the WASM module");
+            }
+            wasmLoaded = fetch(wasmUri).then(function (response) {
+                if (response.ok) {
+                    return response.arrayBuffer();
+                }
+                throw new Error("Failed to load WASM module from " + wasmUri + " (" + response.statusText + ").");
+            });
+        }
+        else if (typeof module !== 'undefined' && module.exports) {
+            wasmLoaded = new Promise(function (resolve, reject) {
+                // trick webpack to not detect the require call. Webpack should not include the required files as we only
+                // want to execute this code if we are in node and use the fetch api in the browser.
+                var req = module["require"];
+                var fs = req("fs");
+                var path = req("path");
+                fs.readFile(path.join(__dirname, wasmUri), function (error, data) {
+                    if (error) {
+                        reject(error);
+                    }
+                    else {
+                        resolve(data.buffer);
+                    }
+                });
+            });
+        }
+        else {
+            throw new Error("Unknown environment, can not load WASM module");
+        }
+        return wasmLoaded.then(function (buffer) {
+            return WebAssembly.instantiate(buffer, {
+                env: {
+                    memory: memory,
+                    STACKTOP: STACK_TOP,
+                    __dso_handle: 0,
+                    "__cxa_allocate_exception": function () {
+                        console.log("__cxa_allocate_exception", arguments);
+                    },
+                    "__cxa_throw": function () {
+                        console.log("__cxa_throw", arguments);
+                    },
+                    "__cxa_find_matching_catch_2": function () {
+                        console.log("__cxa_find_matching_catch_2", arguments);
+                    },
+                    "__cxa_free_exception": function () {
+                        console.log("__cxa_free_exception", arguments);
+                    },
+                    "__resumeException": function () {
+                        console.log("__resumeException", arguments);
+                    },
+                    "__cxa_atexit": function () {
+                        console.log("__cxa_atexit", arguments);
+                    },
+                    "pow": Math.pow,
+                    "fmod": function frem(x, y) {
+                        return x % y;
+                    },
+                    "abort": function (what) {
+                        console.error("Abort WASM for reason: " + what);
+                    },
+                    "invoke_ii": function (index, a1) {
+                        return instance.exports.dynCall_ii(index, a1);
+                    },
+                    "invoke_iii": function (index, a1, a2) {
+                        return instance.exports.dynCall_iii(index, a1, a2);
+                    },
+                    "invoke_iiii": function (index, a1, a2, a3) {
+                        return instance.exports.dynCall_iiii(index, a1, a2, a3);
+                    },
+                    "invoke_iiiii": function (index, a1, a2, a3, a4) {
+                        return instance.exports.dynCall_iiiii(index, a1, a2, a3, a4);
+                    },
+                    "invoke_viii": function (index, a1, a2, a3) {
+                        return instance.exports.dynCall_viii(index, a1, a2, a3);
+                    },
+                    "sbrk": sbrk
+                }
+            });
+        }).then(function (result) { return instance = result.instance; });
+    }
+    var speedyJsGc;
+    function gc() {
+        if (speedyJsGc) {
+            speedyJsGc();
+        }
+    }
+    var loaded = undefined;
+    var loader = function loader() {
+        if (loaded) {
+            return loaded;
+        }
+        loaded = loadInstance().then(function (instance) {
+            speedyJsGc = instance.exports.speedyJsGc;
+            return instance;
+        });
+        return loaded;
+    };
+    loader.gc = gc;
+    return loader;
+}
+//# sourceMappingURL=get-wasm-module-function.js.map
+const loadWasmModule_1 = __moduleLoader("./arrayReverse-test.wasm", {
+    totalStack: 532480,
+    initialMemory: 16777216,
+    globalBase: 8,
+    staticBump: 1496,
+    exposeGc: false
+});
+function reverse(array) { return loadWasmModule_1().then(function instanceLoaded(instance) { var result = instance.exports._reverse(array); loadWasmModule_1.gc(); return result; }); }
+async function main() {
+    const array = [1, 2, 3, 4, 5, 6];
+    console.log(await reverse(array));
+}
+//# sourceMappingURL=arrayReverse-test.js.map
+```
+The `main` function implemented in JavaScript remains the save and is not adjusted by the Speedy.js compiler. However, the body of the `reverse` function has been replaced. It now calls the `loadWasmModule_1` function that loads and instantiates the WebAssembly module. When the module is loaded, then the `_reverse` function from the WebAssembly module is called, the `GC` is invoked thereafter and, finally, the result is returned (casted to the expected type if needed). 
+
+The `__moduleLoader` is the implementation that loads the WASM module. It contains the glue code needed that provides the declared imports of the WebAssembly module. 
