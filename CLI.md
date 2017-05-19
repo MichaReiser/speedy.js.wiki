@@ -248,4 +248,4 @@ The following additional settings are supported.
 ## Environment Variables
 The following environment variables are respected by the CLI:
 
-**DEBUG**: Enables the debug output. By setting `DEBUG=*` all debug output is logged to the console. For more details see see [debug](https://www.npmjs.com/package/debug).
+**DEBUG**: Enables the debug output. By setting `DEBUG=*` all debug output is logged to the console. For more details see [debug](https://www.npmjs.com/package/debug). For example, on Unix systems use `DEBUG=* node cli.js ...`.
