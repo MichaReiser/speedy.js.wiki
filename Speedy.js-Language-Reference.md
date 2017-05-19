@@ -1,5 +1,3 @@
-# Speedy.js Language Reference
-
 Speedy.js is a subset of TypeScript, and therefore, only valid TypeScript files (consolidate the [TypeScript Language Specification](https://github.com/Microsoft/TypeScript/blob/master/doc/spec.md)) are valid in Speedy.js. This page describes the TypeScript features supported by Speedy.js. Features not listed on this page are unsupported.
 
 ## Declarations
