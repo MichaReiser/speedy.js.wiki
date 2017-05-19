@@ -1,5 +1,3 @@
-# Compilation Pipeline
-
 The compiler driver of Speedy.js orchestrates the whole compilation process. It takes as input a single or multiple TypeScript files that may or may not contain a Speedy.js function. Each TypeScript file is processed independently and flows through the following compilation pipeline.
 
 
