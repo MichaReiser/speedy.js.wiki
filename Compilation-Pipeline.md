@@ -138,7 +138,7 @@ attributes #1 = { alwaysinline }
 attributes #2 = { alwaysinline norecurse nounwind readonly }
 ```
 
-The generator creates quite bulky code and only emits the declaration for the functions defined in the runtime. The next step is to link program against the runtime.
+The generator creates quite bulky code and only emits the declaration for the functions defined in the runtime. The next step is to link the program against the runtime.
 
 ### llvm-link
 Uses `llvm-link` to link the program against the Speedy.js runtime (and the c++ and c stdlibs). LLVM-Link emits a bitcode file.
@@ -1449,6 +1449,6 @@ async function main() {
     console.log(await reverse(array));
 }
 ```
-The `main` function implemented in JavaScript remains the save and is not adjusted by the Speedy.js compiler. However, the body of the `reverse` function has been replaced. It now calls the `loadWasmModule_1` function that loads and instantiates the WebAssembly module. When the module is loaded, then the `_reverse` function from the WebAssembly module is called, the `GC` is invoked thereafter and, finally, the result is returned (casted to the expected type if needed). The transpiler also added any necessary conversion to the arguments. In the given example it is necessary to allocate the passed in array on the Heap of the WebAssembly module and passing the pointer to this array. This conversion is done by the `toRuntimeArray` method.
+The `main` function implemented in JavaScript remains the save and is not adjusted by the Speedy.js compiler. However, the body of the `reverse` function has been replaced. It now calls the `loadWasmModule_1` function that loads and instantiates the WebAssembly module. When the module is loaded, then the `_reverse` function from the WebAssembly module is called, the `GC` is invoked after that and, finally, the result is returned (casted to the expected type if needed). The transpiler also added any necessary conversion to the arguments. In the given example it is necessary to allocate the passed in array on the Heap of the WebAssembly module and passing the pointer to this array. This conversion is done by the `toRuntimeArray` method.
 
 The `__moduleLoader` is the implementation that loads the WASM module. It contains the glue code needed that provides the declared imports of the WebAssembly module. 
