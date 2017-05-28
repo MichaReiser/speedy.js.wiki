@@ -51,8 +51,9 @@ The `this` keyword is supported inside class methods.
 * number literals (0.0, 2.3, 9.3)
 * int literals (0, 2, 9)
 * Array literals
+* `undefined`
 
-### Parantheses
+### Parentheses
 :thumbsup:
 
 ### Property Access
@@ -72,11 +73,10 @@ Supported except if the expression is not a class (needs to be called with `new`
 * `-`
 * `--`
 * `++`
+* `+`
 * `~`
 
 The `delete`, `void` and `typeof` operator are not yet supported.
-
-Postfix operators are not supported
 
 ### Binary Operators
 
@@ -99,7 +99,7 @@ Postfix operators are not supported
 * `/`, `/=`
 * `=`
 
-The comparision operators for `number` differ from the JavaScript specification as values are compared unordered. Therefore, the result of a comparision of `NaN` to any other value is undefined. TODO: Check performance impact if ordered comparision is used instead.
+The comparison operators for `number` differ from the JavaScript specification as values are compared unordered. Therefore, the result of a comparison of `NaN` to any other value is undefined. TODO: Check performance impact if ordered comparison is used instead.
 
 Unsupported are:
 * `==` Loos equality
@@ -128,6 +128,12 @@ Simple `let` and `const` variable declarations are supported (without destructur
 ### While Statement
 :thumbsup:
 
+### Break Statement
+:thumbsup:
+
+### Continue Statement
+:thumbsup:
+
 ### For-In Statement
 Only for Arrays
 
@@ -146,6 +152,7 @@ Not supported are:
 * Closures
 * Function Overloads
 * Generic Functions
+* Vararg arguments for entry functions
 
 ## Environment
 
