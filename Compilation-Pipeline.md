@@ -1151,12 +1151,7 @@ The transpilation of the JavaScript functions is performed by the TypeScript com
 The transpiled output is:
 
 ```js
-/**
- * This file includes a single statement, the function declaration of the getWasmModuleFactory. This function is used in the
- * speedyjs-transformer to generate the code to load the wasm module.
- * Part of this source code has been taken from https://github.com/kripken/emscripten/blob/incoming/src/runtime.js
- */
-function __moduleLoader(wasmUri, options) {
+function __moduleLoader(wasmUri, types, options) {
     var PTR_SIZE = 4;
     var PTR_SHIFT = Math.log2(PTR_SIZE);
     function sizeOf(type) {
@@ -1169,22 +1164,145 @@ function __moduleLoader(wasmUri, options) {
             case "double":
                 return 8;
             default:
-                if (type.endsWith("*")) {
-                    return 4;
-                }
-                throw new Error("Unknown type " + type);
+                return PTR_SIZE;
+        }
+    }
+    function getHeapValue(ptr, type) {
+        switch (type) {
+            case "i1":
+            case "i8":
+                return heap8[ptr];
+            case "i32":
+                return heap32[ptr >> 2] | 0;
+            case "double":
+                return heap64[ptr >> 3];
+            default:
+                return heapPtr[ptr >> PTR_SHIFT] | 0;
+        }
+    }
+    function setHeapValue(ptr, value, type) {
+        switch (type) {
+            case "i1":
+            case "i8":
+                heap8[ptr] = value;
+                break;
+            case "i32":
+                heap32[ptr >> 2] = value;
+                break;
+            case "double":
+                heap64[ptr >> 3] = value;
+                break;
+            default:
+                heapPtr[ptr >> PTR_SHIFT] = value;
         }
     }
     var heap8;
     var heap32;
     var heapPtr;
     var heap64;
-    var malloc = function () { throw new Error("malloc not defiend"); };
+    var malloc = function () { throw new Error("malloc not defined"); };
     var free = function () { return void 0; };
     function updateHeap(buffer) {
         heap8 = new Int8Array(buffer);
         heap32 = heapPtr = new Int32Array(buffer);
         heap64 = new Float64Array(buffer);
+    }
+    /**
+     * Computes the size of a not packed object
+     */
+    function computeObjectSize(type) {
+        return type.fields.reduce(function (memo, field) {
+            var fieldSize = sizeOf(field.type);
+            return alignMemory(memo + fieldSize, fieldSize);
+        }, 0);
+    }
+    function jsToWasm(jsValue, typeName, objectReferences) {
+        var type = types[typeName];
+        if (!type) {
+            throw new Error("Unknown type " + typeName);
+        }
+        if (type.primitive) {
+            return jsValue;
+        }
+        if (jsValue === null) {
+            throw new Error("Undefined and null values are not supported");
+        }
+        if (typeof (jsValue) === "undefined") {
+            return 0;
+        }
+        var ptr = objectReferences.get(jsValue);
+        if (typeof (ptr) !== "undefined") {
+            return ptr;
+        }
+        if (type.constructor === Array) {
+            if (!Array.isArray(jsValue)) {
+                throw new Error("Expected argument of type Array");
+            }
+            ptr = RuntimeArray.from(jsValue, type.typeArguments[0], objectReferences).ptr;
+        }
+        else {
+            // Object
+            if (typeof (jsValue) !== "object") {
+                throw new Error("Expected argument of type object but was typeof " + typeof (jsValue) + ".");
+            }
+            if (jsValue.constructor !== type.constructor) {
+                throw new Error("Expected object of type " + type.constructor + " but was " + jsValue.constructor + " (inheritance is not supported).");
+            }
+            var size = computeObjectSize(type);
+            var objPtr = malloc(size);
+            if (objPtr === 0) {
+                throw new Error("Failed to allocate object");
+            }
+            var offset = 0;
+            for (var _i = 0, _a = type.fields; _i < _a.length; _i++) {
+                var field = _a[_i];
+                var fieldSize = sizeOf(field.type);
+                offset = alignMemory(offset, fieldSize);
+                setHeapValue(objPtr + offset, jsToWasm(jsValue[field.name], field.type, objectReferences), field.type);
+                offset += fieldSize;
+            }
+            ptr = objPtr;
+        }
+        objectReferences.set(jsValue, ptr);
+        return ptr;
+    }
+    function wasmToJs(wasmValue, typeName, returnedObjects) {
+        var type = types[typeName];
+        if (!type) {
+            throw new Error("Unknown type " + typeName);
+        }
+        if (type.primitive) {
+            if (typeName === "i1") {
+                return wasmValue !== 0;
+            }
+            return wasmValue;
+        }
+        var ptr = wasmValue;
+        var objectReference = returnedObjects.get(ptr);
+        if (typeof objectReference !== "undefined") {
+            return objectReference;
+        }
+        if (ptr === 0) {
+            return undefined;
+        }
+        else if (type.constructor === Array) {
+            objectReference = new RuntimeArray(ptr, type.typeArguments[0]).toArray(returnedObjects);
+        }
+        else {
+            // Object
+            var obj = Object.create(type.constructor.prototype); // ensure it is an instance of the class
+            var memoryOffset = wasmValue;
+            for (var _i = 0, _a = type.fields; _i < _a.length; _i++) {
+                var field = _a[_i];
+                var fieldSize = sizeOf(field.type);
+                memoryOffset = alignMemory(memoryOffset, fieldSize);
+                obj[field.name] = wasmToJs(getHeapValue(memoryOffset, field.type), field.type, returnedObjects);
+                memoryOffset += fieldSize;
+            }
+            objectReference = obj;
+        }
+        returnedObjects.set(ptr, objectReference);
+        return objectReference;
     }
     var RuntimeArray = (function () {
         function RuntimeArray(ptr, elementType) {
@@ -1197,7 +1315,7 @@ function __moduleLoader(wasmUri, options) {
          * @param elementType the element type
          * @return {RuntimeArray} the Speedy.js Array
          */
-        RuntimeArray.from = function (native, elementType) {
+        RuntimeArray.from = function (native, elementType, objectReferences) {
             // begin, back, capacity
             var size = PTR_SIZE * 2 + sizeOf("i32");
             var arrayPtr = malloc(size);
@@ -1216,7 +1334,6 @@ function __moduleLoader(wasmUri, options) {
                 case "i8":
                     heap8.set(native, begin);
                     break;
-                // TODO support i8*
                 case "i32":
                     heap32.set(native, begin >> 2);
                     break;
@@ -1224,7 +1341,7 @@ function __moduleLoader(wasmUri, options) {
                     heap64.set(native, begin >> 3);
                     break;
                 default:
-                    throw new Error("Unsupported type " + elementType);
+                    heapPtr.set(Int32Array.from(native, function (object) { return jsToWasm(object, elementType, objectReferences); }), begin >> PTR_SHIFT);
             }
             return new RuntimeArray(arrayPtr, elementType);
         };
@@ -1244,22 +1361,22 @@ function __moduleLoader(wasmUri, options) {
         });
         /**
          * Converts a Speedy.js array to a native JS array
+         * @param objectReferences map from WASM pointers to the deserialized JS objects
          * @return {Array} the native JS Array
          */
-        RuntimeArray.prototype.toArray = function () {
+        RuntimeArray.prototype.toArray = function (objectReferences) {
+            var _this = this;
             switch (this.elementType) {
                 case "i1":
-                    // Elements need to be converted to bool
-                    return Array.from(heap8.subarray(this.begin, this.back), function (value) { return value !== 0; });
+                    return Array.from(heap8.subarray(this.begin, this.back), function (value) { return value !== 0; }); // Elements need to be converted to bool
                 case "i8":
                     return Array.from(heap8.subarray(this.begin, this.back));
-                // TODO support i8*
                 case "i32":
                     return Array.from(heap32.subarray(this.begin >> 2, this.back >> 2));
                 case "double":
                     return Array.from(heap64.subarray(this.begin >> 3, this.back >> 3));
                 default:
-                    throw new Error("Unsupported type " + this.elementType);
+                    return Array.from(heapPtr.subarray(this.begin >> PTR_SHIFT, this.back >> PTR_SHIFT), function (objectPtr) { return wasmToJs(objectPtr, _this.elementType, objectReferences); });
             }
         };
         return RuntimeArray;
@@ -1292,6 +1409,7 @@ function __moduleLoader(wasmUri, options) {
         newDynamicTop = oldDynamicTop + increment | 0;
         if (((increment | 0) > 0 && (newDynamicTop | 0) < (oldDynamicTop | 0)) // Detect and fail if we would wrap around signed 32-bit int.
             || (newDynamicTop | 0) < 0) {
+            // tslint:disable-next-line:no-console
             console.error("Signed 32 wrap around detected");
             return -1;
         }
@@ -1325,11 +1443,11 @@ function __moduleLoader(wasmUri, options) {
                 throw new Error("Failed to load WASM module from " + wasmUri + " (" + response.statusText + ").");
             });
         }
-        else if (typeof module !== 'undefined' && module.exports) {
+        else if (typeof module !== "undefined" && module.exports) {
             wasmLoaded = new Promise(function (resolve, reject) {
                 // trick webpack to not detect the require call. Webpack should not include the required files as we only
                 // want to execute this code if we are in node and use the fetch api in the browser.
-                var req = module["require"];
+                var req = module.require;
                 var fs = req("fs");
                 var path = req("path");
                 fs.readFile(path.join(__dirname, wasmUri), function (error, data) {
@@ -1351,52 +1469,54 @@ function __moduleLoader(wasmUri, options) {
                     memory: memory,
                     STACKTOP: STACK_TOP,
                     __dso_handle: 0,
-                    "__cxa_allocate_exception": function (size) {
+                    __cxa_allocate_exception: function (size) {
                         return malloc(size);
                     },
-                    "__cxa_throw": function () {
+                    __cxa_throw: function () {
                         throw new Error("Exceptions not yet supported");
                     },
-                    "__cxa_find_matching_catch_2": function () {
+                    __cxa_find_matching_catch_2: function () {
                         throw new Error("Exceptions not yet supported");
                     },
-                    "__cxa_free_exception": function (ptr) {
+                    __cxa_free_exception: function (ptr) {
                         try {
                             return free(ptr);
                         }
                         catch (e) {
-                            console.error('exception during cxa_free_exception: ' + e);
+                            // tslint:disable-next-line:no-console
+                            console.error("exception during cxa_free_exception: " + e);
                         }
                     },
-                    "__resumeException": function () {
+                    __resumeException: function () {
                         throw new Error("Exceptions not yet supported");
                     },
-                    "__cxa_atexit": function () {
+                    __cxa_atexit: function () {
                         throw new Error("Exceptions not yet supported");
                     },
-                    "pow": Math.pow,
-                    "fmod": function frem(x, y) {
+                    pow: Math.pow,
+                    fmod: function (x, y) {
                         return x % y;
                     },
-                    "abort": function (what) {
+                    abort: function (what) {
+                        // tslint:disable-next-line:no-console
                         console.error("Abort WASM for reason: " + what);
                     },
-                    "invoke_ii": function (index, a1) {
+                    invoke_ii: function (index, a1) {
                         return instance.exports.dynCall_ii(index, a1);
                     },
-                    "invoke_iii": function (index, a1, a2) {
+                    invoke_iii: function (index, a1, a2) {
                         return instance.exports.dynCall_iii(index, a1, a2);
                     },
-                    "invoke_iiii": function (index, a1, a2, a3) {
+                    invoke_iiii: function (index, a1, a2, a3) {
                         return instance.exports.dynCall_iiii(index, a1, a2, a3);
                     },
-                    "invoke_iiiii": function (index, a1, a2, a3, a4) {
+                    invoke_iiiii: function (index, a1, a2, a3, a4) {
                         return instance.exports.dynCall_iiiii(index, a1, a2, a3, a4);
                     },
-                    "invoke_viii": function (index, a1, a2, a3) {
+                    invoke_viii: function (index, a1, a2, a3) {
                         return instance.exports.dynCall_viii(index, a1, a2, a3);
                     },
-                    "sbrk": sbrk
+                    sbrk: sbrk
                 }
             });
         }).then(function (result) {
@@ -1412,7 +1532,7 @@ function __moduleLoader(wasmUri, options) {
             speedyJsGc();
         }
     }
-    var loaded = undefined;
+    var loaded;
     var loader = function loader() {
         if (loaded) {
             return loaded;
@@ -1424,30 +1544,23 @@ function __moduleLoader(wasmUri, options) {
         return loaded;
     };
     loader.gc = gc;
-    loader.toRuntimeArray = function () {
-        return RuntimeArray.from.apply(undefined, arguments).ptr;
+    loader.toWASM = function (jsObject, objectTypeName, objectReferences) {
+        return jsToWasm(jsObject, objectTypeName, objectReferences);
     };
-    loader.toNativeArray = function (ptr, elementType) {
-        if (ptr === 0) {
-            return undefined;
-        }
-        return new RuntimeArray(ptr, elementType).toArray();
+    loader.toJSObject = function (objectPointer, objectTypeName) {
+        return wasmToJs(objectPointer, objectTypeName, new Map());
     };
     return loader;
 }
 //# sourceMappingURL=get-wasm-module-function.js.map
-const loadWasmModule_1 = __moduleLoader("./arrayReverse-test.wasm", {
-    totalStack: 532480,
-    initialMemory: 16777216,
-    globalBase: 8,
-    staticBump: 1228,
-    exposeGc: false
-});
-function reverse(array) { return loadWasmModule_1().then(function instanceLoaded(instance) { var result = loadWasmModule_1.toNativeArray(instance.exports._reverse(loadWasmModule_1.toRuntimeArray(array, "double")), "double"); loadWasmModule_1.gc(); return result; }); }
+let loadWasmModule_1;
+function reverse(array) { return loadWasmModule_1().then(function instanceLoaded(instance_1) { var argumentObjects_1 = new Map(); var result_1 = loadWasmModule_1.toJSObject(instance_1.exports._reverse(loadWasmModule_1.toWASM(array, "Array<double>", argumentObjects_1)), "Array<double>"); loadWasmModule_1.gc(); return result_1; }); }
 async function main() {
     const array = [1, 2, 3, 4, 5, 6];
-    console.log(await reverse(array));
+    await reverse(array);
 }
+loadWasmModule_1 = __moduleLoader("./arrayReverse-test.wasm", { "Array<double>": { "primitive": false, "fields": [], "constructor": Array, "typeArguments": ["double"] }, "double": { "primitive": true, "fields": [], "constructor": undefined, "typeArguments": [] } }, { "totalStack": 532480, "initialMemory": 16777216, "globalBase": 8, "staticBump": 1228, "exposeGc": false });
+//# sourceMappingURL=arrayReverse-test.js.map
 ```
 The `main` function implemented in JavaScript remains the save and is not adjusted by the Speedy.js compiler. However, the body of the `reverse` function has been replaced. It now calls the `loadWasmModule_1` function that loads and instantiates the WebAssembly module. When the module is loaded, then the `_reverse` function from the WebAssembly module is called, the `GC` is invoked after that and, finally, the result is returned (casted to the expected type if needed). The transpiler also added any necessary conversion to the arguments. In the given example it is necessary to allocate the passed in array on the Heap of the WebAssembly module and passing the pointer to this array. This conversion is done by the `toRuntimeArray` method.
 
