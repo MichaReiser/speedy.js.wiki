@@ -31,7 +31,7 @@ node packages/compiler/cli.js packages/benchmark/cases/tspInt-spdy.ts
 The compiler emits the JavaScript file next to the TypeScript file. Multiple files can either be compiled by passing each file name to the compiler or by calling the compiler from a directory that contains a `tsconfig.json`. 
 
 ## Inspecting the Generated Code
-The compiler offers various options that allow inspecting the generated code. This is useful for curious people or to analyze performance issues. The files containing the intermediate representations are emitted to the output directory --- by default side by side with the TypeScript file. 
+The compiler offers various options that allow examining the generated code. This is useful for curious people or to analyze performance issues. The files containing the intermediate representations are emitted to the output directory --- by default side by side with the TypeScript file. 
 
 The example use the following TypeScript file as input:
 
