@@ -1151,7 +1151,12 @@ The transpilation of the JavaScript functions is performed by the TypeScript com
 The transpiled output is:
 
 ```js
-function __moduleLoader(wasmUri, types, options) {
+/**
+ * This file includes a single statement, the function declaration of the getWasmModuleFactory. This function is used in the
+ * speedyjs-transformer to generate the code to load the wasm module.
+ * The code is inspired by https://github.com/kripken/emscripten/blob/incoming/src/runtime.js
+ */
+function __moduleLoader(wasmUri, options) {
     var PTR_SIZE = 4;
     var PTR_SHIFT = Math.log2(PTR_SIZE);
     function sizeOf(type) {
@@ -1216,7 +1221,7 @@ function __moduleLoader(wasmUri, types, options) {
             return alignMemory(memo + fieldSize, fieldSize);
         }, 0);
     }
-    function jsToWasm(jsValue, typeName, objectReferences) {
+    function jsToWasm(jsValue, typeName, types, objectReferences) {
         var type = types[typeName];
         if (!type) {
             throw new Error("Unknown type " + typeName);
@@ -1238,7 +1243,7 @@ function __moduleLoader(wasmUri, types, options) {
             if (!Array.isArray(jsValue)) {
                 throw new Error("Expected argument of type Array");
             }
-            ptr = RuntimeArray.from(jsValue, type.typeArguments[0], objectReferences).ptr;
+            ptr = RuntimeArray.from(jsValue, type.typeArguments[0], types, objectReferences).ptr;
         }
         else {
             // Object
@@ -1258,7 +1263,7 @@ function __moduleLoader(wasmUri, types, options) {
                 var field = _a[_i];
                 var fieldSize = sizeOf(field.type);
                 offset = alignMemory(offset, fieldSize);
-                setHeapValue(objPtr + offset, jsToWasm(jsValue[field.name], field.type, objectReferences), field.type);
+                setHeapValue(objPtr + offset, jsToWasm(jsValue[field.name], field.type, types, objectReferences), field.type);
                 offset += fieldSize;
             }
             ptr = objPtr;
@@ -1266,7 +1271,7 @@ function __moduleLoader(wasmUri, types, options) {
         objectReferences.set(jsValue, ptr);
         return ptr;
     }
-    function wasmToJs(wasmValue, typeName, returnedObjects) {
+    function wasmToJs(wasmValue, typeName, types, returnedObjects) {
         var type = types[typeName];
         if (!type) {
             throw new Error("Unknown type " + typeName);
@@ -1286,7 +1291,7 @@ function __moduleLoader(wasmUri, types, options) {
             return undefined;
         }
         else if (type.constructor === Array) {
-            objectReference = new RuntimeArray(ptr, type.typeArguments[0]).toArray(returnedObjects);
+            objectReference = new RuntimeArray(ptr, type.typeArguments[0]).toArray(types, returnedObjects);
         }
         else {
             // Object
@@ -1296,7 +1301,7 @@ function __moduleLoader(wasmUri, types, options) {
                 var field = _a[_i];
                 var fieldSize = sizeOf(field.type);
                 memoryOffset = alignMemory(memoryOffset, fieldSize);
-                obj[field.name] = wasmToJs(getHeapValue(memoryOffset, field.type), field.type, returnedObjects);
+                obj[field.name] = wasmToJs(getHeapValue(memoryOffset, field.type), field.type, types, returnedObjects);
                 memoryOffset += fieldSize;
             }
             objectReference = obj;
@@ -1313,9 +1318,11 @@ function __moduleLoader(wasmUri, types, options) {
          * Allocates a Speedy.js array for the given JS array
          * @param native the js array
          * @param elementType the element type
+         * @param types the reflection information of the used types
+         * @param objectReferences map from JS to WASM pointers of already deserialized objects
          * @return {RuntimeArray} the Speedy.js Array
          */
-        RuntimeArray.from = function (native, elementType, objectReferences) {
+        RuntimeArray.from = function (native, elementType, types, objectReferences) {
             // begin, back, capacity
             var size = PTR_SIZE * 2 + sizeOf("i32");
             var arrayPtr = malloc(size);
@@ -1341,7 +1348,7 @@ function __moduleLoader(wasmUri, types, options) {
                     heap64.set(native, begin >> 3);
                     break;
                 default:
-                    heapPtr.set(Int32Array.from(native, function (object) { return jsToWasm(object, elementType, objectReferences); }), begin >> PTR_SHIFT);
+                    heapPtr.set(Int32Array.from(native, function (object) { return jsToWasm(object, elementType, types, objectReferences); }), begin >> PTR_SHIFT);
             }
             return new RuntimeArray(arrayPtr, elementType);
         };
@@ -1361,10 +1368,11 @@ function __moduleLoader(wasmUri, types, options) {
         });
         /**
          * Converts a Speedy.js array to a native JS array
+         * @param types the reflection information of the object types
          * @param objectReferences map from WASM pointers to the deserialized JS objects
          * @return {Array} the native JS Array
          */
-        RuntimeArray.prototype.toArray = function (objectReferences) {
+        RuntimeArray.prototype.toArray = function (types, objectReferences) {
             var _this = this;
             switch (this.elementType) {
                 case "i1":
@@ -1376,7 +1384,7 @@ function __moduleLoader(wasmUri, types, options) {
                 case "double":
                     return Array.from(heap64.subarray(this.begin >> 3, this.back >> 3));
                 default:
-                    return Array.from(heapPtr.subarray(this.begin >> PTR_SHIFT, this.back >> PTR_SHIFT), function (objectPtr) { return wasmToJs(objectPtr, _this.elementType, objectReferences); });
+                    return Array.from(heapPtr.subarray(this.begin >> PTR_SHIFT, this.back >> PTR_SHIFT), function (objectPtr) { return wasmToJs(objectPtr, _this.elementType, types, objectReferences); });
             }
         };
         return RuntimeArray;
@@ -1400,6 +1408,24 @@ function __moduleLoader(wasmUri, types, options) {
     var DYNAMIC_TOP_PTR = STATIC_TOP;
     heap32[GLOBAL_BASE >> 2] = STACK_TOP;
     heap32[DYNAMIC_TOP_PTR >> 2] = DYNAMIC_BASE;
+    function growMemory(requestedSize) {
+        var limit = Math.pow(2, 31) - WASM_PAGE_SIZE;
+        if (requestedSize > limit) {
+            throw new Error("Cannot grow memory larger than the WebAssembly limit of " + limit + " (requested: " + requestedSize + ").");
+        }
+        var oldSize = totalMemory;
+        while ((requestedSize | 0) > (totalMemory | 0)) {
+            if (totalMemory <= 536870912) {
+                totalMemory = totalMemory * 2;
+            }
+            else {
+                var increase = alignUp((Math.pow(2, 31) - totalMemory) / 4, WASM_PAGE_SIZE);
+                totalMemory = Math.min(totalMemory + increase, limit);
+            }
+        }
+        memory.grow((totalMemory - oldSize) / WASM_PAGE_SIZE);
+        updateHeap(memory.buffer);
+    }
     function sbrk(increment) {
         increment = increment | 0;
         var oldDynamicTop = 0;
@@ -1415,18 +1441,18 @@ function __moduleLoader(wasmUri, types, options) {
         }
         heap32[DYNAMIC_TOP_PTR >> 2] = newDynamicTop;
         if ((newDynamicTop | 0) > (totalMemory | 0)) {
-            var pagesToAdd = 0;
-            while ((newDynamicTop | 0) > (totalMemory | 0)) {
-                pagesToAdd = (totalMemory / WASM_PAGE_SIZE * 0.5) | 0;
-                totalMemory += pagesToAdd * WASM_PAGE_SIZE;
-            }
-            memory.grow(pagesToAdd);
-            updateHeap(memory.buffer);
+            growMemory(newDynamicTop);
         }
         return oldDynamicTop | 0;
     }
     function alignMemory(size, quantum) {
         return Math.ceil((size) / (quantum ? quantum : 16)) * (quantum ? quantum : 16);
+    }
+    function alignUp(x, multiple) {
+        if (x % multiple > 0) {
+            x += multiple - (x % multiple);
+        }
+        return x;
     }
     function loadInstance() {
         var instance;
@@ -1459,6 +1485,9 @@ function __moduleLoader(wasmUri, types, options) {
                     }
                 });
             });
+        }
+        else if (typeof read !== "undefined") {
+            wasmLoaded = Promise.resolve(read(wasmUri, "binary").buffer);
         }
         else {
             throw new Error("Unknown environment, can not load WASM module");
@@ -1544,23 +1573,22 @@ function __moduleLoader(wasmUri, types, options) {
         return loaded;
     };
     loader.gc = gc;
-    loader.toWASM = function (jsObject, objectTypeName, objectReferences) {
-        return jsToWasm(jsObject, objectTypeName, objectReferences);
+    loader.toWASM = function (jsObject, objectTypeName, types, objectReferences) {
+        return jsToWasm(jsObject, objectTypeName, types, objectReferences);
     };
-    loader.toJSObject = function (objectPointer, objectTypeName) {
-        return wasmToJs(objectPointer, objectTypeName, new Map());
+    loader.toJSObject = function (objectPointer, objectTypeName, types) {
+        return wasmToJs(objectPointer, objectTypeName, types, new Map());
     };
     return loader;
 }
 //# sourceMappingURL=get-wasm-module-function.js.map
-let loadWasmModule_1;
-function reverse(array) { return loadWasmModule_1().then(function instanceLoaded(instance_1) { var argumentObjects_1 = new Map(); var result_1 = loadWasmModule_1.toJSObject(instance_1.exports._reverse(loadWasmModule_1.toWASM(array, "Array<double>", argumentObjects_1)), "Array<double>"); loadWasmModule_1.gc(); return result_1; }); }
+var loadWasmModule_1 = __moduleLoader("./array-reverse-test.wasm", { "totalStack": 532480, "initialMemory": 16777216, "globalBase": 8, "staticBump": 1228, "exposeGc": false });
+function reverse(array) { return loadWasmModule_1().then(function instanceLoaded(instance_1) { var types_1 = { "Array<double>": { "primitive": false, "fields": [], "constructor": Array, "typeArguments": ["double"] }, "double": { "primitive": true, "fields": [], "constructor": undefined, "typeArguments": [] } }; var argumentObjects_1 = new Map(); var result_1 = loadWasmModule_1.toJSObject(instance_1.exports._reverse(loadWasmModule_1.toWASM(array, "Array<double>", types_1, argumentObjects_1)), "Array<double>", types_1); loadWasmModule_1.gc(); return result_1; }); }
 async function main() {
     const array = [1, 2, 3, 4, 5, 6];
-    await reverse(array);
+    console.log(await reverse(array));
 }
-loadWasmModule_1 = __moduleLoader("./arrayReverse-test.wasm", { "Array<double>": { "primitive": false, "fields": [], "constructor": Array, "typeArguments": ["double"] }, "double": { "primitive": true, "fields": [], "constructor": undefined, "typeArguments": [] } }, { "totalStack": 532480, "initialMemory": 16777216, "globalBase": 8, "staticBump": 1228, "exposeGc": false });
-//# sourceMappingURL=arrayReverse-test.js.map
+//# sourceMappingURL=array-reverse-test.js.map
 ```
 The `main` function implemented in JavaScript remains the save and is not adjusted by the Speedy.js compiler. However, the body of the `reverse` function has been replaced. It now calls the `loadWasmModule_1` function that loads and instantiates the WebAssembly module. When the module is loaded, then the `_reverse` function from the WebAssembly module is called, the `GC` is invoked after that and, finally, the result is returned (casted to the expected type if needed). The transpiler also added any necessary conversion to the arguments. In the given example it is necessary to allocate the passed in array on the Heap of the WebAssembly module and passing the pointer to this array. This conversion is done by the `toRuntimeArray` method.
 
