@@ -99,7 +99,7 @@ The `delete`, `void` and `typeof` operator are not yet supported.
 * `/`, `/=`
 * `=`
 
-The comparison operators for `number` differ from the JavaScript specification as values are compared unordered. Therefore, the result of a comparison of `NaN` to any other value is undefined. TODO: Check performance impact if ordered comparison is used instead.
+The comparison operators for `number` differ from the JavaScript specification as values are compared unordered. Therefore, the result of a comparison of `NaN` to any other value is undefined.
 
 Unsupported are:
 * `==` Loos equality
